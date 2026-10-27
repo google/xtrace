@@ -120,6 +120,7 @@ show_help_and_exit() {
   echo "  (no tracing is done with these options)"
   echo "  [--info]                 Print device build and GPU info"
   echo "  [--adb <index|id|all>]   Target adb device by 1-based index, device ID, or 'all' for all attached devices."
+  echo "  [-<index>]               Shorthand for --adb <index> (e.g. -1 -2 is --adb 1 --adb 2)."
   ecNR "  [--enable-gpu]           Enable GPU tracing on the device."
   ecNR "                           Note: Restart the app and then trace with --gpu1 or --gpu2."
   ecNR "  [--disable-gpu]          Disable GPU tracing on the device"
@@ -547,6 +548,9 @@ for (( i = 0; i < num_args; i++ )); do
   elif [[ "${args[${i}]}" = "--adb" ]] && (( i + 1 < num_args )); then
     i=$((i+1))
     adb_targets+=("${args[${i}]}")
+  elif [[ "${args[${i}]}" =~ ^-([0-9]{1,2})$ ]]; then
+    # Shorthand: -N is equivalent to --adb N
+    adb_targets+=("${BASH_REMATCH[1]}")
   elif [[ "${args[${i}]}" = "--local" ]]; then
     is_local=true
   elif [[ "${args[${i}]}" = "-t" ]]; then
@@ -1002,6 +1006,9 @@ execute_xtrace_on_selected_devices() {
         idx=$((idx+1))
         continue
       fi
+      if [[ "${arg}" =~ ^-[0-9]{1,2}$ ]]; then
+        continue
+      fi
       sub_args+=("${arg}")
     done
 
@@ -1059,7 +1066,8 @@ do_merge_trace() {
   local all_args=("$@")
   for (( idx = 0; idx < num_args; idx++ )); do
     local arg="${all_args[${idx}]}"
-    if [[ "${arg}" = "--merge" ]] || [[ "${arg}" = "--subshell-quiet" ]]; then
+    if [[ "${arg}" = "--merge" ]] || [[ "${arg}" = "--subshell-quiet" ]] ||
+       [[ "${arg}" =~ ^-[0-9]{1,2}$ ]]; then
       continue
     fi
     if [[ "${arg}" = "--adb" ]] || [[ "${arg}" = "-o" ]]; then
@@ -1307,10 +1315,10 @@ if [[ "${is_local}" == false ]] && [[ "${from_file}" == false ]]; then
           dev_model=$(adb -s "${dev_id}" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
           st="${dev_model}"
         fi
-        echo "Device ${dev_idx}: ${st} (target with --adb ${dev_idx} or --adb ${dev_id})"
+        echo "Device ${dev_idx}: ${st} (target with -${dev_idx} or --adb ${dev_id})"
         dev_idx=$((dev_idx + 1))
       done
-      echo "Tip: Use '--adb all' to run the xtrace command on all ready devices, or use multiple '--adb X' flags to target specific device(s)."
+      echo "Tip: Use '--adb all' to run the xtrace command on all ready devices, or use multiple '-N' / '--adb X' flags (e.g. -1 -2) to target specific device(s)."
       echo "Tip: Use '--merge' to trace two devices simultaneously."
     fi
     exit 1
