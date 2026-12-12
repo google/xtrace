@@ -22,8 +22,8 @@ SELECT id, ts, name, utid, arg_set_id
 FROM ftrace_event
 WHERE
   name IN (
-    'adreno_cmdbatch_queued', 'adreno_cmdbatch_sync', 'adreno_cmdbatch_retired',
-    'kgsl_adreno_cmdbatch_queued', 'kgsl_adreno_cmdbatch_sync', 'kgsl_adreno_cmdbatch_retired');
+    'adreno_cmdbatch_queued', 'adreno_cmdbatch_submitted', 'adreno_cmdbatch_retired',
+    'kgsl_adreno_cmdbatch_queued', 'kgsl_adreno_cmdbatch_submitted', 'kgsl_adreno_cmdbatch_retired');
 
 CREATE TABLE IF NOT EXISTS kgsl_gpu
 AS
@@ -74,11 +74,14 @@ WITH
         CASE
           WHEN name = 'adreno_cmdbatch_queued' OR name = 'kgsl_adreno_cmdbatch_queued' THEN ts
           END) AS queued_ts,
-      MIN(CASE WHEN name = 'adreno_cmdbatch_sync' OR name = 'kgsl_adreno_cmdbatch_sync' THEN ts END)
-        AS sync_ts,
       MIN(
         CASE
-          WHEN name = 'adreno_cmdbatch_sync' OR name = 'kgsl_adreno_cmdbatch_sync' THEN ticks
+          WHEN name = 'adreno_cmdbatch_submitted' OR name = 'kgsl_adreno_cmdbatch_submitted' THEN ts
+          END) AS sync_ts,
+      MIN(
+        CASE
+          WHEN name = 'adreno_cmdbatch_submitted' OR name = 'kgsl_adreno_cmdbatch_submitted'
+            THEN ticks
           END) AS sync_ticks,
       MIN(
         CASE
@@ -104,7 +107,7 @@ WITH
           END) AS retired_on_gmu
     FROM _with_queue_id
     GROUP BY queue_id
-    HAVING COUNT(*) = 3
+    HAVING queued_ts IS NOT NULL AND sync_ts IS NOT NULL AND active IS NOT NULL
   )
 SELECT
   kgsl.queue_id AS queue_id,
@@ -394,6 +397,9 @@ gpu_events_pre AS (
         upid, start_ts AS ts, active_dur AS dur
     FROM kgsl_gpu
     WHERE process != '/system/bin/surfaceflinger'
+      AND upid NOT IN (
+          SELECT DISTINCT upid FROM valid_comp_gpu_slices WHERE real_dur IS NOT NULL
+      )
     UNION ALL
     /* compositor events */
     SELECT
@@ -402,6 +408,7 @@ gpu_events_pre AS (
         /* Use the real duration; if NULL, use the average of all non-null durations */
         CAST(COALESCE(real_dur, AVG(real_dur) OVER ()) AS INT) AS dur
     FROM valid_comp_gpu_slices
+    WHERE EXISTS (SELECT 1 FROM valid_comp_gpu_slices WHERE real_dur IS NOT NULL)
 ),
 gpu_events AS (
     SELECT upid, ts, dur
