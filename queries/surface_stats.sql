@@ -27,29 +27,37 @@ WITH surface_slices_raw AS (
         arg_set_id,
         EXTRACT_ARG(arg_set_id, 'width') AS width,
         EXTRACT_ARG(arg_set_id, 'height') AS height,
-        EXTRACT_ARG(arg_set_id, 'numBins') AS numBins,
+        COALESCE(EXTRACT_ARG(arg_set_id, 'numBins'), EXTRACT_ARG(arg_set_id, 'numberOfBins')) AS numBins,
         EXTRACT_ARG(arg_set_id, 'binWidth') AS binWidth,
         EXTRACT_ARG(arg_set_id, 'binHeight') AS binHeight,
-        EXTRACT_ARG(arg_set_id, 'MSAA') AS msaa,
-        EXTRACT_ARG(arg_set_id, 'numRenderTargets') AS render_targets,
-        EXTRACT_ARG(arg_set_id, 'renderMode') AS renderMode,
+        COALESCE(EXTRACT_ARG(arg_set_id, 'MSAA'), EXTRACT_ARG(arg_set_id, 'maxSamples')) AS msaa,
+        COALESCE(EXTRACT_ARG(arg_set_id, 'numRenderTargets'), EXTRACT_ARG(arg_set_id, 'attachment_count')) AS render_targets,
+        COALESCE(
+            EXTRACT_ARG(arg_set_id, 'renderMode'),
+            CASE
+                WHEN EXTRACT_ARG(arg_set_id, 'tiledRender') IS NOT NULL THEN
+                    CASE WHEN CAST(EXTRACT_ARG(arg_set_id, 'tiledRender') AS INT) != 0 OR EXTRACT_ARG(arg_set_id, 'tiledRender') = 'true' THEN 'Tiled' ELSE 'Direct' END
+            END
+        ) AS renderMode,
         CASE
+            WHEN name = 'Render Pass' THEN 'Vk'
             WHEN NULLIF(NULLIF(EXTRACT_ARG(arg_set_id, 'render_pass'), '0'), 0) IS NULL THEN 'GLES'
             ELSE 'Vk'
         END AS api,
-        (
+        COALESCE((
             SELECT SUM(MAX(0, CAST(COALESCE(int_value, string_value) AS INT)))
             FROM args
             WHERE arg_set_id = gpu_slice.arg_set_id
               AND key GLOB 'Render Target * BPP'
-        ) AS render_target_bpp,
+        ), CAST(EXTRACT_ARG(arg_set_id, 'storeCPP') AS INT) * 8) AS render_target_bpp,
         CAST(
             COALESCE(SUBSTR(EXTRACT_ARG(arg_set_id, 'context_id'), -8) || '-', '') ||
             COALESCE(SUBSTR(NULLIF(NULLIF(EXTRACT_ARG(arg_set_id, 'render_pass'), '0'), 0), -9),
-                     SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8))
+                     SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8),
+                     SUBSTR(EXTRACT_ARG(arg_set_id, 'framebuffer'), -8))
         AS TEXT) AS surface_key
     FROM gpu_slice
-    WHERE name = 'Surface'
+    WHERE name IN ('Surface', 'Render Pass')
       AND upid IN (SELECT upid FROM target_procs)
 ),
 surface_slices_with_count AS (
@@ -77,9 +85,9 @@ gpu_stages AS (
       name AS stage_type
     FROM gpu_slice
     WHERE upid IN (SELECT upid FROM target_procs)
-      AND name IN ('Binning', 'Render', 'Preempt',
-                   'GMEM Store Color', 'GMEM Store Depth/Stencil',
-                   'GMEM Load Color', 'GMEM Load Depth/Stencil')
+      AND name IN ('Binning', 'Concurrent Binning', 'Render', 'GMEM', 'Bypass', 'Preempt',
+                   'GMEM Store Color', 'GMEM Store Depth/Stencil', 'GMEM Store',
+                   'GMEM Load Color', 'GMEM Load Depth/Stencil', 'GMEM Load')
 ),
 combined_events AS (
     SELECT upid, ts, 'surface' as type, ts as surface_ts, NULL as stage_type, 0 as dur
@@ -105,14 +113,14 @@ filtered_stages AS (
     SELECT
       o.upid,
       g.surface_ts,
-      SUM(CASE WHEN o.stage_type = 'Binning' THEN o.dur ELSE 0 END) as bin_dur,
-      SUM(CASE WHEN o.stage_type = 'Render' THEN o.dur ELSE 0 END) as render_dur,
+      SUM(CASE WHEN o.stage_type IN ('Binning', 'Concurrent Binning') THEN o.dur ELSE 0 END) as bin_dur,
+      SUM(CASE WHEN o.stage_type IN ('Render', 'GMEM', 'Bypass') THEN o.dur ELSE 0 END) as render_dur,
       SUM(CASE WHEN o.stage_type = 'Preempt' THEN o.dur ELSE 0 END) as preempt_dur,
-      MAX(CASE WHEN o.stage_type = 'Render' THEN o.dur ELSE NULL END) as max_render_dur,
-      SUM(CASE WHEN o.stage_type = 'Render' THEN 1 ELSE 0 END) as render_count,
-      SUM(CASE WHEN o.stage_type = 'GMEM Store Color' THEN 1 ELSE 0 END) as store_color_count,
+      MAX(CASE WHEN o.stage_type IN ('Render', 'GMEM', 'Bypass') THEN o.dur ELSE NULL END) as max_render_dur,
+      SUM(CASE WHEN o.stage_type IN ('Render', 'GMEM', 'Bypass') THEN 1 ELSE 0 END) as render_count,
+      SUM(CASE WHEN o.stage_type IN ('GMEM Store Color', 'GMEM Store') THEN 1 ELSE 0 END) as store_color_count,
       SUM(CASE WHEN o.stage_type = 'GMEM Store Depth/Stencil' THEN 1 ELSE 0 END) as store_depth_count,
-      SUM(CASE WHEN o.stage_type = 'GMEM Load Color' THEN 1 ELSE 0 END) as load_color_count,
+      SUM(CASE WHEN o.stage_type IN ('GMEM Load Color', 'GMEM Load') THEN 1 ELSE 0 END) as load_color_count,
       SUM(CASE WHEN o.stage_type = 'GMEM Load Depth/Stencil' THEN 1 ELSE 0 END) as load_depth_count
     FROM ordered_events o
     JOIN group_selection g ON o.surface_group_id = g.surface_group_id AND o.upid = g.upid

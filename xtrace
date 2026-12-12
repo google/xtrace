@@ -2222,19 +2222,24 @@ run_counters_sql () {
       idx_pattern=""
     fi
 
+    if [[ "${idx_pattern}" == "-" ]]; then
+      idx_pattern=""
+    fi
+
     if [[ -n "${app_pattern}" ]]; then
       # SQLite GLOB uses * for wildcards, not %. Strip any % the user might have passed.
       app_pattern="${app_pattern//%/}"
       # Ensure it has exactly one * at the start and end
       app_pattern="*${app_pattern#\*}"
       app_pattern="${app_pattern%\*}*"
-      sql_filter+=" AND EXTRACT_ARG(arg_set_id, 'description') GLOB '${app_pattern}' "
+      sql_filter+=" AND upid IN (SELECT p.upid FROM process p WHERE COALESCE(EXTRACT_ARG(arg_set_id, 'description'), p.name) GLOB '${app_pattern}') "
     fi
 
     if [[ -n "${idx_pattern}" ]]; then
       sql_filter+=" AND CAST(COALESCE(SUBSTR(EXTRACT_ARG(arg_set_id, 'context_id'), -8) || '-', '') || \
                              COALESCE(SUBSTR(NULLIF(NULLIF(EXTRACT_ARG(arg_set_id, 'render_pass'), '0'), 0), -9), \
-                                      SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8)) AS TEXT) = '${idx_pattern}' "
+                                      SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8), \
+                                      SUBSTR(EXTRACT_ARG(arg_set_id, 'framebuffer'), -8)) AS TEXT) = '${idx_pattern}' "
     fi
 
     search_string="\\/\\* template surface filter \\*\\/"
@@ -2243,8 +2248,8 @@ run_counters_sql () {
     search_string="\\/\\* template filter active \\*\\/ 0 = 0"
     sed -i -e "s@${search_string}@1 = 0@g" "${temp_sql_path}"
 
-    search_string="\\/\\* template target filter processing \\*\\/ name IN ('Binning', 'Render', 'Dispatch')"
-    sed -i -e "s@${search_string}@name = 'Surface' ${sql_filter}@g" "${temp_sql_path}"
+    search_string="\\/\\* template target filter processing \\*\\/ name IN ('Binning', 'Concurrent Binning', 'Render', 'GMEM', 'Bypass', 'Dispatch', 'Compute')"
+    sed -i -e "s@${search_string}@name IN ('Surface', 'Render Pass') ${sql_filter}@g" "${temp_sql_path}"
   fi
 
   run_sql_on "${temp_sql_path}" "${counter_stats_title}"

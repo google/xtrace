@@ -20,7 +20,7 @@ WITH
   target_procs AS (
     SELECT upid
     FROM gpu_slice
-    WHERE /* template target filter processing */ name IN ('Binning', 'Render', 'Dispatch')
+    WHERE /* template target filter processing */ name IN ('Binning', 'Concurrent Binning', 'Render', 'GMEM', 'Bypass', 'Dispatch', 'Compute')
     GROUP BY upid
     ORDER BY COUNT(*) DESC
     LIMIT 1
@@ -47,7 +47,7 @@ WITH
       END AS need_lag
     FROM gpu_slice s
     JOIN fixed_counters_pre c ON c.ts = s.ts
-    WHERE s.name IN ('Binning', 'Render', 'Dispatch')
+    WHERE s.name IN ('Binning', 'Concurrent Binning', 'Render', 'GMEM', 'Bypass', 'Dispatch', 'Compute')
       AND c.counter_name = 'Clocks'
       AND c.value_lag > 0
   ),
@@ -71,25 +71,32 @@ WITH
           arg_set_id,
           EXTRACT_ARG(arg_set_id, 'width') AS width,
           EXTRACT_ARG(arg_set_id, 'height') AS height,
-          EXTRACT_ARG(arg_set_id, 'numBins') AS numBins,
+          COALESCE(EXTRACT_ARG(arg_set_id, 'numBins'), EXTRACT_ARG(arg_set_id, 'numberOfBins')) AS numBins,
           EXTRACT_ARG(arg_set_id, 'binWidth') AS binWidth,
           EXTRACT_ARG(arg_set_id, 'binHeight') AS binHeight,
-          EXTRACT_ARG(arg_set_id, 'MSAA') AS msaa,
-          EXTRACT_ARG(arg_set_id, 'numRenderTargets') AS render_targets,
-          EXTRACT_ARG(arg_set_id, 'renderMode') AS renderMode,
-          (
+          COALESCE(EXTRACT_ARG(arg_set_id, 'MSAA'), EXTRACT_ARG(arg_set_id, 'maxSamples')) AS msaa,
+          COALESCE(EXTRACT_ARG(arg_set_id, 'numRenderTargets'), EXTRACT_ARG(arg_set_id, 'attachment_count')) AS render_targets,
+          COALESCE(
+              EXTRACT_ARG(arg_set_id, 'renderMode'),
+              CASE
+                  WHEN EXTRACT_ARG(arg_set_id, 'tiledRender') IS NOT NULL THEN
+                      CASE WHEN CAST(EXTRACT_ARG(arg_set_id, 'tiledRender') AS INT) != 0 OR EXTRACT_ARG(arg_set_id, 'tiledRender') = 'true' THEN 'Tiled' ELSE 'Direct' END
+              END
+          ) AS renderMode,
+          COALESCE((
               SELECT SUM(MAX(0, CAST(COALESCE(int_value, string_value) AS INT)))
               FROM args
               WHERE arg_set_id = gpu_slice.arg_set_id
                 AND key GLOB 'Render Target * BPP'
-          ) AS render_target_bpp,
+          ), CAST(EXTRACT_ARG(arg_set_id, 'storeCPP') AS INT) * 8) AS render_target_bpp,
           CAST(
               COALESCE(SUBSTR(EXTRACT_ARG(arg_set_id, 'context_id'), -8) || '-', '') ||
               COALESCE(SUBSTR(NULLIF(NULLIF(EXTRACT_ARG(arg_set_id, 'render_pass'), '0'), 0), -9),
-                      SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8))
+                       SUBSTR(EXTRACT_ARG(arg_set_id, 'surfaceID'), -8),
+                       SUBSTR(EXTRACT_ARG(arg_set_id, 'framebuffer'), -8))
           AS TEXT) AS surface_key
       FROM gpu_slice
-      WHERE name = 'Surface'
+      WHERE name IN ('Surface', 'Render Pass')
         AND upid IN (SELECT upid FROM target_procs)
   ),
   surface_slices_with_count AS (
@@ -133,9 +140,10 @@ WITH
       dur,
       upid,
       CASE
-        WHEN name GLOB '*Binning*' THEN 'Binning'
-        WHEN name GLOB '*Render*' THEN 'Render'
-        WHEN name GLOB '*Dispatch*' THEN 'Dispatch'
+        WHEN name IN ('Surface', 'Render Pass') THEN 'Other'
+        WHEN name GLOB '*Binning*' AND name != 'Concurrent Binning Barrier' THEN 'Binning'
+        WHEN name GLOB '*Render*' OR name IN ('GMEM', 'Bypass') THEN 'Render'
+        WHEN name GLOB '*Dispatch*' OR name = 'Compute' THEN 'Dispatch'
         ELSE 'Other'
       END AS stage_type
     FROM gpu_slice
