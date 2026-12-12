@@ -374,7 +374,7 @@ gpu_dims AS (
         MAX(CAST(EXTRACT_ARG(arg_set_id, 'width') AS int)) width,
         MAX(CAST(EXTRACT_ARG(arg_set_id, 'height') AS int)) height
     FROM gpu_slice
-    WHERE name = 'Surface'
+    WHERE name IN ('Surface', 'Render Pass')
     GROUP BY upid
 ),
 valid_comp_gpu_slices AS (
@@ -415,7 +415,7 @@ gpu_events AS (
         existing_frames.upid IS NULL
         /* Workload is render, Dispatch is compute */
         /* Both are separate from Preempt so we do not subtract Preempt events */
-        AND gs.name IN ('Workload', 'Dispatch')
+        AND gs.name IN ('Workload', 'Dispatch', 'Render Pass', 'Compute')
 ),
 cpu_frames_pre1 AS (
     /* CPM compositor frames */
